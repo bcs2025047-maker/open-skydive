@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & local privacy audit logs (NEVER commit)
+.env
+.env.*
+!.env.example
+audit_log/
+
+# OS & IDEs
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

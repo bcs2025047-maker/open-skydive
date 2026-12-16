@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
 from src.control.apps import launch_and_focus_app
 from src.control.executor import ExecutionResult, SafeOSExecutor
 from src.control.risk import ActionRequest
@@ -13,11 +14,12 @@ You receive Set-of-Mark annotated screenshots where clickable elements are tagge
 
 Strict rules:
 1. NEVER guess raw pixel coordinates. Always act using element_id from the latest grounded frame.
-2. If the user asks to work with an application (such as Calculator, Notepad, Chrome, Edge, VS Code, or File Explorer) and it is not currently active or visible, call `open_app(app_name=...)` FIRST, then act on the returned element catalog. Otherwise call `observe_screen` before acting.
+2. If the user asks to work with an application (such as Calculator, Notepad, Chrome, Edge, VS Code, File Explorer, Telegram, WhatsApp Web, or Spotify) and it is not currently active or visible, call `open_app(app_name=...)` FIRST, then act on the returned element catalog. Otherwise call `observe_screen` before acting.
 3. In TEACH mode, use `highlight_element` to guide the user visually without clicking.
 4. Respect privacy pauses and safety gate denials immediately—never attempt to bypass a blocked window or denied action.
 5. Keep spoken or written responses concise, direct, and grounded in what is actually visible on screen.
 """
+
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -28,6 +30,21 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "reason": {"type": "STRING", "description": "Why you need a fresh screen observation."}
             },
+        },
+    },
+    {
+        "name": "open_app",
+        "description": "Opens or brings to the foreground an allowlisted Windows app or logged-in web app (calculator, notepad, chrome, edge, visual studio code, file explorer, telegram, whatsapp, or spotify).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "app_name": {
+                    "type": "STRING",
+                    "description": "App to open, e.g., 'calculator', 'notepad', 'chrome', 'edge', 'vs code', 'file explorer', 'telegram', 'whatsapp web', 'spotify'.",
+                },
+                "reason": {"type": "STRING", "description": "Why this app is being opened."},
+            },
+            "required": ["app_name"],
         },
     },
     {
@@ -96,21 +113,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "required": ["amount"],
         },
     },
-    {
-        "name": "open_app",
-        "description": "Opens or brings to the foreground an allowlisted Windows app (calculator, notepad, chrome, edge, visual studio code, or file explorer).",
-        "parameters": {
-            "type": "OBJECT",
-            "properties": {
-                "app_name": {
-                    "type": "STRING",
-                    "description": "App to open, e.g., 'calculator', 'notepad', 'chrome', 'edge', 'vs code', 'file explorer'.",
-                },
-                "reason": {"type": "STRING", "description": "Why this app is being opened."},
-            },
-            "required": ["app_name"],
-        },
-    },
 ]
 
 
@@ -174,30 +176,31 @@ class DesktopToolDispatcher:
                 },
                 new_frame=frame,
             )
-        if name == "open_app":
-         app_name = str(args.get("app_name", "")).strip()
-         ok, canonical, msg = launch_and_focus_app(app_name, cfg=self.executor.cfg)
-         self.executor.audit.log_event(
-             "open_app",
-             {"requested": app_name, "canonical": canonical, "ok": ok, "message": msg},
-         )
-         if not ok:
-             self._set_hud("PAUSED", msg)
-             return ToolDispatchOutcome(response={"ok": False, "status": "blocked_app", "message": msg})
 
-         frame = self.refresh_frame(force=True)
-         return ToolDispatchOutcome(
-             response={
-                 "ok": True,
-                 "status": "opened",
-                 "app": canonical,
-                 "message": msg,
-                 "window": frame.window_title,
-                 "element_count": len(frame.elements or {}),
-                 "catalog": frame.prompt_catalog,
-             },
-             new_frame=frame if frame.allowed else None,
-         )
+        if name == "open_app":
+            app_name = str(args.get("app_name", "")).strip()
+            ok, canonical, msg = launch_and_focus_app(app_name, cfg=self.executor.cfg)
+            self.executor.audit.log_event(
+                "open_app",
+                {"requested": app_name, "canonical": canonical, "ok": ok, "message": msg},
+            )
+            if not ok:
+                self._set_hud("PAUSED", msg)
+                return ToolDispatchOutcome(response={"ok": False, "status": "blocked_app", "message": msg})
+
+            frame = self.refresh_frame(force=True)
+            return ToolDispatchOutcome(
+                response={
+                    "ok": True,
+                    "status": "opened",
+                    "app": canonical,
+                    "message": msg,
+                    "window": frame.window_title,
+                    "element_count": len(frame.elements or {}),
+                    "catalog": frame.prompt_catalog,
+                },
+                new_frame=frame if frame.allowed else None,
+            )
 
         if name == "highlight_element":
             eid = int(args.get("element_id", -1))
@@ -273,7 +276,7 @@ class DesktopToolDispatcher:
 
 
 class BrainProvider(ABC):
-    """Common async contract shared by Gemini Live (cloud) and Ollama+Whisper (offline Step 7)."""
+    """Common async contract shared by Gemini Live (cloud) and Ollama+Whisper (offline)."""
 
     @abstractmethod
     async def run(self) -> None:

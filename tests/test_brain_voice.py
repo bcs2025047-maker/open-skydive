@@ -7,6 +7,7 @@ from src.control.kill_switch import DoubleEscKillSwitch
 from src.control.risk import ActionRequest, RiskLevel, assess_action_risk
 from src.grounding.som import GroundedFrame, UIElement
 from src.privacy.audit import AuditLogger
+from src.privacy.guard import is_window_allowed
 from src.voice.audio import PCMPlayer, PushToTalkGate
 
 
@@ -86,12 +87,10 @@ def test_dispatcher_respects_kill_switch_and_safety_gate(tmp_path, monkeypatch):
     dispatcher = DesktopToolDispatcher(grounder=_StubGrounder(frame), executor=executor)  # type: ignore[arg-type]
     dispatcher.latest_frame = frame
 
-    # High-risk element denied by gate
     denied = dispatcher.dispatch("click_element", {"element_id": 2})
     assert denied.response["ok"] is False
     assert denied.response["status"] == "denied_by_user"
 
-    # Trigger kill switch -> observe_screen immediately aborts
     ks.trigger()
     aborted = dispatcher.dispatch("observe_screen")
     assert aborted.response["ok"] is False
@@ -112,7 +111,7 @@ def test_pcm_player_flush_and_ptt_gate():
         on_end=lambda: events.append("end"),
     )
     ptt._handle_press(keyboard.Key.f8)
-    ptt._handle_press(keyboard.Key.f8)  # OS key-repeat must not double-fire
+    ptt._handle_press(keyboard.Key.f8)
     ptt._handle_release(keyboard.Key.f8)
     assert events == ["start", "end"]
 
@@ -141,3 +140,43 @@ def test_ptt_gate_accepts_right_ctrl_and_f8():
     ptt._handle_press(keyboard.Key.f8)
     ptt._handle_release(keyboard.Key.f8)
     assert events == ["start", "end", "start", "end"]
+
+
+def test_telegram_and_whatsapp_web_allowed_with_send_gate():
+    ok_tg, canon_tg, _, _ = resolve_allowed_app("telegram")
+    assert ok_tg is True
+    assert canon_tg == "telegram"
+
+    ok_wa, canon_wa, target_wa, _ = resolve_allowed_app("whatsapp web")
+    assert ok_wa is True
+    assert canon_wa == "whatsapp"
+    assert target_wa == "https://web.whatsapp.com"
+
+    assert (
+        assess_action_risk(
+            ActionRequest("hotkey", keys=("enter",)),
+            window_title="WhatsApp - Google Chrome",
+        ).level
+        == RiskLevel.CONFIRM
+    )
+    assert (
+        assess_action_risk(
+            ActionRequest("hotkey", keys=("enter",)),
+            window_title="Telegram",
+        ).level
+        == RiskLevel.CONFIRM
+    )
+
+
+def test_spotify_allowed_and_playing_title_supported():
+    ok_sp, canon_sp, _, _ = resolve_allowed_app("spotify")
+    assert ok_sp is True
+    assert canon_sp == "spotify"
+
+    allowed, _ = is_window_allowed(
+        "Arijit Singh - Tum Hi Ho",
+        ("spotify",),
+        ("password",),
+        process_name="Spotify.exe",
+    )
+    assert allowed is True

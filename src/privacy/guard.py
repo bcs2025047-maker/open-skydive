@@ -1,44 +1,46 @@
-from dataclasses import dataclass
 import ctypes
+from dataclasses import dataclass
+import os
 import re
-import win32gui
 import uiautomation as auto
+import win32gui
+import win32process
 
 
-SENSITIVE_FIELD_KEYWORDS = (
+SENSITIVE_FIELD_KEYWORDS: tuple[str, ...] = (
     "password",
     "passcode",
-    "pin",
     "secret",
     "api key",
+    "apikey",
     "token",
     "cvv",
+    "pin",
+    "ssn",
     "otp",
+    "private key",
+    "seed phrase",
 )
 
-SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_GOOGLE_KEY]"),
-    (re.compile(r"\bsk-[0-9A-Za-z\-_]{16,}\b"), "[REDACTED_API_KEY]"),
-    (re.compile(r"\bgh[pousr]_[0-9A-Za-z]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
-    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
-    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
-    (re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+"), r"\1=[REDACTED]"),
-    (re.compile(r"(?i)\b(otp|code|pin)\s*[:\-]?\s*\d{4,8}\b"), r"\1 [REDACTED_OTP]"),
-    (re.compile(r"\b(?:\d[ -]*?){13,19}\b"), "[REDACTED_CARD]"),
-]
+SECRET_TEXT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
+    re.compile(r"\bsk-[0-9A-Za-z\-_]{20,}\b"),
+    re.compile(r"\bgh[pousr]_[0-9A-Za-z]{20,}\b"),
+    re.compile(r"\b(?:\d[ -]*?){13,16}\b"),
+    re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+)
 
 
 @dataclass(frozen=True)
 class WindowInfo:
     hwnd: int
     title: str
-    rect: tuple[int, int, int, int]  # left, top, right, bottom
+    rect: tuple[int, int, int, int]
 
 
 def enable_dpi_awareness() -> None:
-    """Prevents 125%/150% Windows scaling coordinate drift between mss, win32gui, and UIA."""
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)  # Per-monitor DPI aware
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
         try:
             ctypes.windll.user32.SetProcessDPIAware()
@@ -48,47 +50,59 @@ def enable_dpi_awareness() -> None:
 
 def get_foreground_window() -> WindowInfo | None:
     hwnd = win32gui.GetForegroundWindow()
-    if not hwnd or not win32gui.IsWindowVisible(hwnd):
+    if not hwnd:
         return None
+    title = (win32gui.GetWindowText(hwnd) or "").strip()
+    try:
+        rect = win32gui.GetWindowRect(hwnd)
+    except Exception:
+        rect = (0, 0, 0, 0)
+    return WindowInfo(hwnd=hwnd, title=title, rect=rect)
 
-    title = win32gui.GetWindowText(hwnd) or ""
-    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    if right <= left or bottom <= top:
-        return None
 
-    return WindowInfo(hwnd=hwnd, title=title, rect=(left, top, right, bottom))
+def get_hwnd_process_name(hwnd: int) -> str:
+    """Returns the executable basename (e.g., 'Spotify.exe') for a window handle."""
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        if not pid:
+            return ""
+        import psutil  # type: ignore
+
+        return os.path.basename(psutil.Process(pid).exe())
+    except Exception:
+        return ""
 
 
 def is_window_allowed(
     title: str,
-    allowed: tuple[str, ...],
-    blocked: tuple[str, ...],
+    allowed_windows: tuple[str, ...],
+    blocked_windows: tuple[str, ...],
+    process_name: str = "",
 ) -> tuple[bool, str]:
-    """Deny-first window check: blocked keywords always override allowlist."""
-    lower = title.lower().strip()
-    if not lower:
-        return False, "Untitled or system window"
+    clean_title = (title or "").strip()
+    clean_proc = (process_name or "").strip().lower()
+    if not clean_title and not clean_proc:
+        return False, "Empty window title"
 
-    for kw in blocked:
-        if kw in lower:
-            return False, f"Blocked by keyword '{kw}'"
+    title_lower = clean_title.lower()
+    haystack = f"{title_lower} {clean_proc}".strip()
 
-    if not allowed:
-        return False, "Allowlist is empty"
+    for blocked in blocked_windows:
+        if blocked and blocked in haystack:
+            return False, f"Window '{clean_title or clean_proc}' matched deny rule '{blocked}'"
 
-    for kw in allowed:
-        if kw in lower:
-            return True, f"Allowed by keyword '{kw}'"
+    for allowed in allowed_windows:
+        if allowed and allowed in haystack:
+            return True, f"Matched allow rule '{allowed}'"
 
-    return False, f"Window '{title}' is not in allowlist"
+    return False, f"Window '{clean_title or clean_proc}' is not in allowlist"
 
 
 def scrub_text(text: str) -> str:
-    """Masks credentials, tokens, OTPs, and card numbers before text leaves localhost."""
-    cleaned = text
-    for pattern, replacement in SECRET_PATTERNS:
-        cleaned = pattern.sub(replacement, cleaned)
-    return cleaned
+    scrubbed = text
+    for pat in SECRET_TEXT_PATTERNS:
+        scrubbed = pat.sub("[REDACTED]", scrubbed)
+    return scrubbed
 
 
 def find_sensitive_rects(hwnd: int, max_nodes: int = 250, max_depth: int = 8) -> list[tuple[int, int, int, int]]:

@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from typing import Callable
+
 from src.control.apps import resolve_allowed_app
 from src.grounding.som import UIElement
 from src.privacy.guard import scrub_text
@@ -15,7 +16,7 @@ class RiskLevel(str, Enum):
 
 @dataclass(frozen=True)
 class ActionRequest:
-    action: str  # click_element, double_click_element, type_text, hotkey, scroll, wait
+    action: str  # click_element, double_click_element, type_text, hotkey, scroll, wait, open_app
     element_id: int | None = None
     text: str | None = None
     keys: tuple[str, ...] = ()
@@ -86,6 +87,7 @@ CONFIRM_ELEMENT_KEYWORDS: tuple[str, ...] = (
 def assess_action_risk(
     req: ActionRequest,
     target: UIElement | None = None,
+    window_title: str = "",
 ) -> RiskAssessment:
     action = req.action.lower().strip()
 
@@ -95,6 +97,15 @@ def assess_action_risk(
             return RiskAssessment(RiskLevel.BLOCKED, f"Blocked destructive hotkey: {'+'.join(req.keys)}")
         if norm_keys in CONFIRM_HOTKEYS:
             return RiskAssessment(RiskLevel.CONFIRM, f"High-impact hotkey requires approval: {'+'.join(req.keys)}")
+        win_lower = window_title.lower()
+        if any(app in win_lower for app in ("telegram", "whatsapp")) and norm_keys in (
+            frozenset({"enter"}),
+            frozenset({"return"}),
+        ):
+            return RiskAssessment(
+                RiskLevel.CONFIRM,
+                f"Pressing Enter in '{window_title}' may send a live message",
+            )
         return RiskAssessment(RiskLevel.SAFE, "Standard hotkey")
 
     if action == "type_text":
@@ -117,12 +128,13 @@ def assess_action_risk(
                     f"Target '{target.name}' matches high-impact action keyword '{kw}'",
                 )
         return RiskAssessment(RiskLevel.SAFE, f"Standard click on '{target.name or target.short_type}'")
+
     if action == "open_app":
         ok, _, _, reason = resolve_allowed_app(req.text or "")
         if ok:
             return RiskAssessment(RiskLevel.SAFE, f"Launch allowlisted app '{req.text}'")
         return RiskAssessment(RiskLevel.BLOCKED, reason)
-    
+
     if action in ("scroll", "wait"):
         return RiskAssessment(RiskLevel.SAFE, f"Non-destructive {action}")
 
@@ -134,7 +146,7 @@ def cli_approval_prompt(
     assessment: RiskAssessment,
     target: UIElement | None,
 ) -> bool:
-    """Default terminal Approve/Deny gate (replaced by PyQt6 popup in Step 5)."""
+    """Default terminal Approve/Deny gate."""
     target_desc = f"[{target.element_id}] {target.short_type}: {target.name}" if target else "N/A"
     print("\n" + "=" * 56)
     print("SAFETY GATE - APPROVAL REQUIRED")

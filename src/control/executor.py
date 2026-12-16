@@ -17,6 +17,7 @@ from src.privacy.audit import AuditLogger
 from src.privacy.guard import (
     enable_dpi_awareness,
     get_foreground_window,
+    get_hwnd_process_name,
     is_window_allowed,
     scrub_text,
 )
@@ -57,8 +58,12 @@ class SafeOSExecutor:
         if not win:
             return False, "No active foreground window"
 
+        proc_name = get_hwnd_process_name(win.hwnd)
         allowed, reason = is_window_allowed(
-            win.title, self.cfg.allowed_windows, self.cfg.blocked_windows
+            win.title,
+            self.cfg.allowed_windows,
+            self.cfg.blocked_windows,
+            process_name=proc_name,
         )
         if not allowed:
             return False, f"Active window blocked at execution time: {reason}"
@@ -106,15 +111,17 @@ class SafeOSExecutor:
             target = frame.elements[req.element_id]
 
         # 3. Re-verify active window (prevents TOCTOU focus-steal clicks)
+        live_title = frame.window_title if frame else ""
         if not skip_window_check:
             expected_hwnd = frame.window_hwnd if frame and frame.window_hwnd else None
             win_ok, win_info = self._verify_live_window(expected_hwnd)
             if not win_ok:
                 self._log("action_blocked_window", req, {"reason": win_info})
                 return ExecutionResult(False, "blocked_window", win_info, target=target)
+            live_title = win_info
 
         # 4. Risk assessment & approval gate
-        assessment = assess_action_risk(req, target)
+        assessment = assess_action_risk(req, target, window_title=live_title)
         if assessment.level == RiskLevel.BLOCKED:
             self._log("action_blocked_risk", req, {"risk_reason": assessment.reason})
             return ExecutionResult(False, "blocked_risk", assessment.reason, risk=assessment, target=target)
@@ -196,56 +203,3 @@ class SafeOSExecutor:
             risk=assessment,
             target=target,
         )
-
-
-if __name__ == "__main__":
-    print("Safe OS Executor Live Smoke Test")
-    print("Tip: Double-tap Esc at any moment to trigger the emergency kill switch.")
-    print("Focus Calculator within 3 seconds...")
-    for sec in range(3, 0, -1):
-        print(f"  Starting in {sec}...")
-        time.sleep(1)
-
-    with DoubleEscKillSwitch(on_trigger=lambda: print("\n[KILL SWITCH] Double-Esc detected! Halted.")) as ks:
-        grounder = SetOfMarkGrounder()
-        executor = SafeOSExecutor(kill_switch=ks, audit=grounder.capture.audit)
-
-        frame = grounder.capture_grounded_frame(force=True)
-        if not frame.allowed or not frame.elements:
-            print(f"PAUSED: {frame.reason}")
-        else:
-            print(f"Grounded '{frame.window_title}' with {len(frame.elements)} elements.")
-            # Pick a safe Calculator digit button if present (e.g., "Seven" or "Five")
-            target_id = next(
-                (
-                    eid
-                    for eid, el in frame.elements.items()
-                    if el.name.lower() in ("seven", "five", "seven 7", "5", "7")
-                ),
-                None,
-            )
-            if target_id is not None:
-                res = executor.execute(ActionRequest(action="click_element", element_id=target_id), frame)
-                print(f"Live click result: {res.status} -> {res.message}")
-            else:
-                print("No digit button found; skipping live click.")
-
-            # Demonstrate the safety gate on a simulated destructive click
-            fake_delete = UIElement(999, "ButtonControl", "Delete Permanently", (0, 0, 10, 10), (5, 5))
-            demo_frame = GroundedFrame(
-                allowed=True,
-                reason="demo",
-                window_title=frame.window_title,
-                window_hwnd=frame.window_hwnd,
-                elements={999: fake_delete},
-            )
-            gate_res = executor.execute(
-                ActionRequest(
-                    action="click_element",
-                    element_id=999,
-                    reason="Safety gate demonstration",
-                ),
-                demo_frame,
-                skip_window_check=True,
-            )
-            print(f"Safety gate result: {gate_res.status} -> {gate_res.message}")

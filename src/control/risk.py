@@ -16,7 +16,7 @@ class RiskLevel(str, Enum):
 
 @dataclass(frozen=True)
 class ActionRequest:
-    action: str  # click_element, double_click_element, type_text, hotkey, scroll, wait, open_app
+    action: str  # click_element, double_click_element, type_text, hotkey, scroll, wait, open_app, read_clipboard, set_clipboard
     element_id: int | None = None
     text: str | None = None
     keys: tuple[str, ...] = ()
@@ -83,6 +83,14 @@ CONFIRM_ELEMENT_KEYWORDS: tuple[str, ...] = (
     "format",
 )
 
+CHAT_NAVIGATION_KEYWORDS: tuple[str, ...] = (
+    "open chat",
+    "select chat",
+    "search",
+    "open group",
+    "select result",
+)
+
 
 def assess_action_risk(
     req: ActionRequest,
@@ -102,10 +110,13 @@ def assess_action_risk(
             frozenset({"enter"}),
             frozenset({"return"}),
         ):
-            return RiskAssessment(
-                RiskLevel.CONFIRM,
-                f"Pressing Enter in '{window_title}' may send a live message",
-            )
+            reason_lower = (req.reason or "").lower()
+            is_navigation = any(kw in reason_lower for kw in CHAT_NAVIGATION_KEYWORDS)
+            if not is_navigation:
+                return RiskAssessment(
+                    RiskLevel.CONFIRM,
+                    f"Pressing Enter in '{window_title}' may send a live message",
+                )
         return RiskAssessment(RiskLevel.SAFE, "Standard hotkey")
 
     if action == "type_text":
@@ -134,6 +145,18 @@ def assess_action_risk(
         if ok:
             return RiskAssessment(RiskLevel.SAFE, f"Launch allowlisted app '{req.text}'")
         return RiskAssessment(RiskLevel.BLOCKED, reason)
+
+    if action == "read_clipboard":
+        return RiskAssessment(RiskLevel.SAFE, "Read scrubbed text from clipboard")
+
+    if action == "set_clipboard":
+        text = req.text or ""
+        for pat in DANGEROUS_TEXT_PATTERNS:
+            if pat.search(text):
+                return RiskAssessment(RiskLevel.BLOCKED, "Blocked potentially destructive command text")
+        if scrub_text(text) != text:
+            return RiskAssessment(RiskLevel.BLOCKED, "Blocked placing raw secret/credential in clipboard")
+        return RiskAssessment(RiskLevel.SAFE, "Set plain text on clipboard")
 
     if action in ("scroll", "wait"):
         return RiskAssessment(RiskLevel.SAFE, f"Non-destructive {action}")

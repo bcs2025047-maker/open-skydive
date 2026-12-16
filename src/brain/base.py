@@ -3,8 +3,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.control.apps import launch_and_focus_app
+from src.control.clipboard import read_clipboard_text, write_clipboard_text
 from src.control.executor import ExecutionResult, SafeOSExecutor
-from src.control.risk import ActionRequest
+from src.control.risk import ActionRequest, RiskLevel, assess_action_risk
 from src.grounding.som import GroundedFrame, SetOfMarkGrounder
 from src.overlay.hud import OverlayController
 
@@ -13,11 +14,17 @@ SYSTEM_INSTRUCTION = """You are Open-Skydive, a privacy-first real-time Windows 
 You receive Set-of-Mark annotated screenshots where clickable elements are tagged [1], [2], [3] along with an element catalog.
 
 Strict rules:
-1. NEVER guess raw pixel coordinates. Always act using element_id from the latest grounded frame.
-2. If the user asks to work with an application (such as Calculator, Notepad, Chrome, Edge, VS Code, File Explorer, Telegram, WhatsApp Web, or Spotify) and it is not currently active or visible, call `open_app(app_name=...)` FIRST, then act on the returned element catalog. Otherwise call `observe_screen` before acting.
-3. In TEACH mode, use `highlight_element` to guide the user visually without clicking.
-4. Respect privacy pauses and safety gate denials immediately—never attempt to bypass a blocked window or denied action.
-5. Keep spoken or written responses concise, direct, and grounded in what is actually visible on screen.
+1. NEVER guess raw pixel coordinates. Act using element_id from the latest grounded frame, or use standard app keyboard shortcuts.
+2. ALWAYS focus the target app first: if the user mentions WhatsApp, Telegram, Spotify, Calculator, Notepad, Chrome, Edge, VS Code, or File Explorer—even if it is already open behind another window—call `open_app(app_name=...)` FIRST before observing or acting.
+3. Opening chats & media reliably (combine search shortcuts + UIA):
+   - Telegram Desktop: call `open_app("telegram")`, press `["ctrl", "k"]`, call `type_text("<chat or group name>")`, then press `["enter"]` with reason `"open chat from search"`.
+   - WhatsApp Web: call `open_app("whatsapp")`, click the search bar element (or press `["ctrl", "alt", "/"]`), call `type_text("<contact or group name>")`, then click the matching chat or press `["enter"]` with reason `"open chat from search"`.
+   - Spotify: call `open_app("spotify")`, press `["ctrl", "k"]` (or click Search), call `type_text("<song or artist>")`, then click the track/Play button.
+4. Copying & pasting from chats:
+   - To copy messages from an open Telegram or WhatsApp chat: click inside the message list pane (not the message input box), press `["ctrl", "a"]` then `["ctrl", "c"]`, and call `read_clipboard()` to inspect the copied text (secrets/OTPs are auto-redacted).
+   - To paste copied text into another app (such as Chrome, Edge, or Notepad): focus that app with `open_app`, click its input area, and press `["ctrl", "v"]`.
+5. In TEACH mode, use `highlight_element` to guide the user visually without clicking.
+6. Respect privacy pauses and safety gate denials immediately—never attempt to bypass a blocked window or denied action.
 """
 
 
@@ -58,6 +65,28 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "reason": {"type": "STRING", "description": "Short explanation of why you are clicking this element."},
             },
             "required": ["element_id"],
+        },
+    },
+    {
+        "name": "read_clipboard",
+        "description": "Reads plain text currently copied to the Windows clipboard (automatically redacts passwords, OTPs, and API keys). Use after pressing ['ctrl', 'c'] in a chat or document.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "reason": {"type": "STRING", "description": "Why clipboard contents are being read."}
+            },
+        },
+    },
+    {
+        "name": "set_clipboard",
+        "description": "Places plain text onto the Windows clipboard so you can paste it into an active text field with press_hotkey(['ctrl', 'v']).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "text": {"type": "STRING", "description": "Plain text to place on the clipboard."},
+                "reason": {"type": "STRING", "description": "Why text is being copied to the clipboard."},
+            },
+            "required": ["text"],
         },
     },
     {
@@ -242,6 +271,42 @@ class DesktopToolDispatcher:
             req = ActionRequest(action="scroll", scroll_amount=amount, reason=str(args.get("reason", "")))
             res = self.executor.execute(req, self.latest_frame)
             return self._wrap_exec_result(res)
+
+        if name == "read_clipboard":
+            ok, text = read_clipboard_text(scrub=True)
+            self.executor.audit.log_event(
+                "read_clipboard",
+                {"ok": ok, "length": len(text), "reason": str(args.get("reason", ""))},
+            )
+            return ToolDispatchOutcome(
+                response={"ok": ok, "status": "read" if ok else "error", "text": text}
+            )
+
+        if name == "set_clipboard":
+            raw_text = str(args.get("text", ""))
+            req = ActionRequest(action="set_clipboard", text=raw_text, reason=str(args.get("reason", "")))
+            assessment = assess_action_risk(req)
+            if assessment.level == RiskLevel.BLOCKED:
+                self.executor.audit.log_event(
+                    "action_blocked_risk",
+                    {"action": "set_clipboard", "risk_reason": assessment.reason},
+                )
+                self._set_hud("PAUSED", assessment.reason)
+                return ToolDispatchOutcome(
+                    response={"ok": False, "status": "blocked_risk", "message": assessment.reason}
+                )
+            if self.executor.dry_run:
+                return ToolDispatchOutcome(
+                    response={"ok": True, "status": "dry_run", "message": "Dry-run succeeded for set_clipboard"}
+                )
+            ok, msg = write_clipboard_text(raw_text)
+            self.executor.audit.log_event(
+                "set_clipboard",
+                {"ok": ok, "length": len(raw_text), "reason": str(args.get("reason", ""))},
+            )
+            return ToolDispatchOutcome(
+                response={"ok": ok, "status": "copied" if ok else "error", "message": msg}
+            )
 
         return ToolDispatchOutcome(
             response={"ok": False, "status": "unknown_tool", "message": f"Unsupported tool '{name}'"}

@@ -2,8 +2,9 @@ import argparse
 import asyncio
 import threading
 
-from src.brain.base import DesktopToolDispatcher
+from src.brain.base import BrainProvider, DesktopToolDispatcher
 from src.brain.gemini_live import GeminiLiveBrain
+from src.brain.local_ollama import LocalOllamaBrain
 from src.config import settings
 from src.control.executor import SafeOSExecutor
 from src.control.kill_switch import DoubleEscKillSwitch
@@ -15,6 +16,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Open-Skydive: Open-source, privacy-first Windows voice & vision desktop agent."
     )
+    parser.add_argument("--provider", choices=("gemini", "local"), default="gemini", help="Cloud Gemini Live or air-gapped local Ollama.")
+    parser.add_argument("--ollama-model", default=None, help="Override local Ollama model (e.g., qwen2.5vl:7b or qwen2.5:7b).")
     parser.add_argument("--mode", choices=("act", "teach"), default="act", help="Start in ACT or TEACH mode.")
     parser.add_argument("--text-only", action="store_true", help="Disable microphone/speaker and use typed commands only.")
     parser.add_argument("--no-hud", action="store_true", help="Run without the transparent overlay HUD.")
@@ -26,7 +29,7 @@ def main() -> None:
     args = parse_args()
     overlay = None if args.no_hud else OverlayController(timeout_sec=30)
 
-    brain_holder: dict[str, GeminiLiveBrain | None] = {"brain": None}
+    brain_holder: dict[str, BrainProvider | None] = {"brain": None}
 
     def _on_kill() -> None:
         print("\n[KILL SWITCH] Double-Esc detected! Halting Open-Skydive immediately.")
@@ -49,16 +52,27 @@ def main() -> None:
     )
     dispatcher = DesktopToolDispatcher(grounder=grounder, executor=executor, overlay=overlay)
 
-    brain = GeminiLiveBrain(
-        dispatcher=dispatcher,
-        cfg=settings,
-        voice_enabled=not args.text_only,
-        text_enabled=True,
-    )
+    if args.provider == "local":
+        active_model = args.ollama_model or settings.ollama_model
+        brain: BrainProvider = LocalOllamaBrain(
+            dispatcher=dispatcher,
+            cfg=settings,
+            model=active_model,
+            voice_enabled=not args.text_only,
+            tts_enabled=not args.text_only,
+        )
+    else:
+        active_model = settings.gemini_live_model
+        brain = GeminiLiveBrain(
+            dispatcher=dispatcher,
+            cfg=settings,
+            voice_enabled=not args.text_only,
+            text_enabled=True,
+        )
     brain_holder["brain"] = brain
 
     print("=" * 60)
-    print(f"OPEN-SKYDIVE  |  Mode: {args.mode.upper()}  |  Model: {settings.gemini_live_model}")
+    print(f"OPEN-SKYDIVE  |  Provider: {args.provider.upper()}  |  Mode: {args.mode.upper()}  |  Model: {active_model}")
     print(f"Allowed windows : {', '.join(settings.allowed_windows)}")
     print(f"Audit log dir   : {grounder.capture.audit.session_dir}")
     print("Emergency stop  : Double-tap Esc at any time")
@@ -75,7 +89,7 @@ def main() -> None:
                 overlay.quit()
 
     if overlay is not None:
-        overlay.set_status(args.mode.upper(), "Connecting to Gemini Live...")
+        overlay.set_status(args.mode.upper(), f"Starting ({args.provider})...")
         threading.Thread(target=_run_agent_loop, daemon=True).start()
         try:
             overlay.run()

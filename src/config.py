@@ -28,6 +28,9 @@ class Settings:
     jpeg_quality: int = 70
     audit_enabled: bool = os.getenv("AUDIT_ENABLED", "true").lower() == "true"
     audit_dir: Path = Path("audit_log")
-
+    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen2.5vl:7b")
+    whisper_model_size: str = os.getenv("WHISPER_MODEL_SIZE", "base.en")
+    local_tts_enabled: bool = os.getenv("LOCAL_TTS_ENABLED", "true").lower() in ("1", "true", "yes")
 
 settings = Settings()

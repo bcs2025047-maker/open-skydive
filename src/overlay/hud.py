@@ -95,7 +95,7 @@ def exclude_window_from_capture(widget: tk.Misc) -> bool:
 class TransparentHUD:
     """Frameless, always-on-top, click-through overlay using signed built-in Tkinter + Win32."""
 
-    def __init__(self, root: tk.Tk) -> None:
+    def __init__(self, root: tk.Tk, hidden: bool = False) -> None:
         self.root = root
         self._status_state = "IDLE"
         self._status_detail = "Privacy Shield Active"
@@ -104,6 +104,7 @@ class TransparentHUD:
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
 
+        self.root.withdraw()
         self.root.overrideredirect(True)
         self.root.geometry(f"{self.screen_w}x{self.screen_h}+0+0")
         self.root.configure(bg=CHROMA_KEY)
@@ -123,6 +124,8 @@ class TransparentHUD:
         self.root.update_idletasks()
         _apply_click_through(self.root)
         exclude_window_from_capture(self.root)
+        if not hidden:
+            ctypes.windll.user32.ShowWindow(_get_top_hwnd(self.root), 4)  # SW_SHOWNOACTIVATE
         self.redraw()
 
     def set_status(self, state: str, detail: str = "") -> None:
@@ -390,7 +393,7 @@ class OverlayController:
         if hidden:
             self.root.withdraw()
 
-        self.hud = TransparentHUD(self.root)
+        self.hud = TransparentHUD(self.root, hidden=hidden)
         self.popup = SafetyGatePopup(self.root, on_decision=self._on_decision, timeout_sec=timeout_sec)
 
         self._poll_job: str | None = None

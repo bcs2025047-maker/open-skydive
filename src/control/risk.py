@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from typing import Callable
-
+from src.control.apps import resolve_allowed_app
 from src.grounding.som import UIElement
 from src.privacy.guard import scrub_text
 
@@ -117,7 +117,12 @@ def assess_action_risk(
                     f"Target '{target.name}' matches high-impact action keyword '{kw}'",
                 )
         return RiskAssessment(RiskLevel.SAFE, f"Standard click on '{target.name or target.short_type}'")
-
+    if action == "open_app":
+        ok, _, _, reason = resolve_allowed_app(req.text or "")
+        if ok:
+            return RiskAssessment(RiskLevel.SAFE, f"Launch allowlisted app '{req.text}'")
+        return RiskAssessment(RiskLevel.BLOCKED, reason)
+    
     if action in ("scroll", "wait"):
         return RiskAssessment(RiskLevel.SAFE, f"Non-destructive {action}")
 

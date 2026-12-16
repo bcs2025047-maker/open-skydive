@@ -152,72 +152,69 @@ class SetOfMarkGrounder:
         raw_candidates: list[tuple[str, str, tuple[int, int, int, int]]] = []
 
         try:
-            root = auto.ControlFromHandle(hwnd)
-            if not root:
-                return {}
+            with auto.UIAutomationInitializerInThread(debug=False):
+                root = auto.ControlFromHandle(hwnd)
+                if not root:
+                    return {}
 
-            stack: list[tuple[auto.Control, int]] = [(root, 0)]
-            visited = 0
+                stack: list[tuple[auto.Control, int]] = [(root, 0)]
+                visited = 0
 
-            while stack and visited < self.max_nodes:
-                ctrl, depth = stack.pop()
-                visited += 1
+                while stack and visited < self.max_nodes:
+                    ctrl, depth = stack.pop()
+                    visited += 1
 
-                # Push children first (reverse so top-to-bottom visual order is preserved)
-                if depth < self.max_depth:
+                    if depth < self.max_depth:
+                        try:
+                            children = ctrl.GetChildren()
+                            for child in reversed(children):
+                                stack.append((child, depth + 1))
+                        except Exception:
+                            pass
+
+                    ctrl_type = ctrl.ControlTypeName or ""
+                    if ctrl_type not in INTERACTIVE_CONTROL_TYPES:
+                        continue
+
                     try:
-                        children = ctrl.GetChildren()
-                        for child in reversed(children):
-                            stack.append((child, depth + 1))
+                        if not ctrl.IsEnabled or ctrl.IsOffscreen:
+                            continue
+                    except Exception:
+                        continue
+
+                    try:
+                        if bool(ctrl.GetPropertyValue(auto.PropertyId.IsPasswordProperty)):
+                            continue
                     except Exception:
                         pass
 
-                ctrl_type = ctrl.ControlTypeName or ""
-                if ctrl_type not in INTERACTIVE_CONTROL_TYPES:
-                    continue
-
-                # Skip disabled or offscreen controls
-                try:
-                    if not ctrl.IsEnabled or ctrl.IsOffscreen:
+                    raw_name = (ctrl.Name or "").strip()
+                    if ctrl_type == "EditControl" and any(
+                        kw in raw_name.lower() for kw in SENSITIVE_FIELD_KEYWORDS
+                    ):
                         continue
-                except Exception:
-                    continue
 
-                # Privacy check: never expose password/secret fields as clickable targets
-                try:
-                    if bool(ctrl.GetPropertyValue(auto.PropertyId.IsPasswordProperty)):
+                    box = ctrl.BoundingRectangle
+                    if not box or box.width() < 8 or box.height() < 8:
                         continue
-                except Exception:
-                    pass
 
-                raw_name = (ctrl.Name or "").strip()
-                if ctrl_type == "EditControl" and any(
-                    kw in raw_name.lower() for kw in SENSITIVE_FIELD_KEYWORDS
-                ):
-                    continue
+                    cl = max(win_left, box.left)
+                    ct = max(win_top, box.top)
+                    cr = min(win_right, box.right)
+                    cb = min(win_bottom, box.bottom)
+                    w, h = cr - cl, cb - ct
+                    if w < 8 or h < 8:
+                        continue
 
-                box = ctrl.BoundingRectangle
-                if not box or box.width() < 8 or box.height() < 8:
-                    continue
+                    if (w * h) > (0.65 * win_area):
+                        continue
 
-                # Clip to visible window bounds
-                cl = max(win_left, box.left)
-                ct = max(win_top, box.top)
-                cr = min(win_right, box.right)
-                cb = min(win_bottom, box.bottom)
-                w, h = cr - cl, cb - ct
-                if w < 8 or h < 8:
-                    continue
-
-                # Skip giant container boxes (>65% of window) that obscure smaller buttons
-                if (w * h) > (0.65 * win_area):
-                    continue
-
-                safe_name = scrub_text(raw_name)[:60]
-                raw_candidates.append((ctrl_type, safe_name, (cl, ct, cr, cb)))
+                    safe_name = scrub_text(raw_name)[:60]
+                    raw_candidates.append((ctrl_type, safe_name, (cl, ct, cr, cb)))
         except Exception:
             return {}
 
+        
         deduped = deduplicate_candidates(raw_candidates)[: self.max_elements]
         elements: dict[int, UIElement] = {}
         for idx, (ctrl_type, safe_name, rect) in enumerate(deduped, start=1):

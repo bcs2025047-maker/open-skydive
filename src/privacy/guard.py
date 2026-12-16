@@ -95,39 +95,40 @@ def find_sensitive_rects(hwnd: int, max_nodes: int = 250, max_depth: int = 8) ->
     """Scans active window UIA tree and returns screen bounding boxes for password/secret fields."""
     rects: list[tuple[int, int, int, int]] = []
     try:
-        root = auto.ControlFromHandle(hwnd)
-        if not root:
-            return rects
+        with auto.UIAutomationInitializerInThread(debug=False):
+            root = auto.ControlFromHandle(hwnd)
+            if not root:
+                return rects
 
-        stack: list[tuple[auto.Control, int]] = [(root, 0)]
-        visited = 0
+            stack: list[tuple[auto.Control, int]] = [(root, 0)]
+            visited = 0
 
-        while stack and visited < max_nodes:
-            ctrl, depth = stack.pop()
-            visited += 1
+            while stack and visited < max_nodes:
+                ctrl, depth = stack.pop()
+                visited += 1
 
-            is_pwd = False
-            try:
-                is_pwd = bool(ctrl.GetPropertyValue(auto.PropertyId.IsPasswordProperty))
-            except Exception:
                 is_pwd = False
-
-            name_lower = (ctrl.Name or "").lower()
-            is_named_secret = ctrl.ControlTypeName == "EditControl" and any(
-                kw in name_lower for kw in SENSITIVE_FIELD_KEYWORDS
-            )
-
-            if is_pwd or is_named_secret:
-                box = ctrl.BoundingRectangle
-                if box and box.width() > 0 and box.height() > 0:
-                    rects.append((box.left, box.top, box.right, box.bottom))
-
-            if depth < max_depth:
                 try:
-                    for child in ctrl.GetChildren():
-                        stack.append((child, depth + 1))
+                    is_pwd = bool(ctrl.GetPropertyValue(auto.PropertyId.IsPasswordProperty))
                 except Exception:
-                    continue
+                    is_pwd = False
+
+                name_lower = (ctrl.Name or "").lower()
+                is_named_secret = ctrl.ControlTypeName == "EditControl" and any(
+                    kw in name_lower for kw in SENSITIVE_FIELD_KEYWORDS
+                )
+
+                if is_pwd or is_named_secret:
+                    box = ctrl.BoundingRectangle
+                    if box and box.width() > 0 and box.height() > 0:
+                        rects.append((box.left, box.top, box.right, box.bottom))
+
+                if depth < max_depth:
+                    try:
+                        for child in ctrl.GetChildren():
+                            stack.append((child, depth + 1))
+                    except Exception:
+                        continue
     except Exception:
         return rects
 

@@ -22,15 +22,15 @@ SENSITIVE_FIELD_KEYWORDS: tuple[str, ...] = (
     "seed phrase",
 )
 
-SECRET_TEXT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"),
-    re.compile(r"\bsk-[0-9A-Za-z\-_]{20,}\b"),
-    re.compile(r"\bgh[pousr]_[0-9A-Za-z]{20,}\b"),
-    re.compile(r"\b(?:\d[ -]*?){13,16}\b"),
-    re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+SECRET_TEXT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bAIza[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_GOOGLE_KEY]"),
+    (re.compile(r"\bsk-[0-9A-Za-z\-_]{20,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\bgh[pousr]_[0-9A-Za-z]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"(?i)\b(?:otp|pin|code|passcode)\s*[:=\-]?\s*\d{4,8}\b"), "[REDACTED_OTP]"),
+    (re.compile(r"(?i)\b(?:password|passwd|pwd|secret|api[_\s-]?key|token)\s*[:=]\s*\S+"), "[REDACTED_SECRET]"),
+    (re.compile(r"\b(?:\d[ -]*?){13,16}\b"), "[REDACTED_CARD]"),
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
 )
-
-
 @dataclass(frozen=True)
 class WindowInfo:
     hwnd: int
@@ -91,6 +91,9 @@ def is_window_allowed(
         if blocked and blocked in haystack:
             return False, f"Window '{clean_title or clean_proc}' matched deny rule '{blocked}'"
 
+    if "*" in allowed_windows or "all" in allowed_windows:
+        return True, "Matched wildcard allow rule '*'"
+
     for allowed in allowed_windows:
         if allowed and allowed in haystack:
             return True, f"Matched allow rule '{allowed}'"
@@ -100,8 +103,8 @@ def is_window_allowed(
 
 def scrub_text(text: str) -> str:
     scrubbed = text
-    for pat in SECRET_TEXT_PATTERNS:
-        scrubbed = pat.sub("[REDACTED]", scrubbed)
+    for pat, replacement in SECRET_TEXT_PATTERNS:
+        scrubbed = pat.sub(replacement, scrubbed)
     return scrubbed
 
 

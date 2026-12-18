@@ -108,7 +108,7 @@ class ScreenCaptureGuard:
             img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
         # Locally redact password and secret fields before resizing or transmitting
-        secret_rects = find_sensitive_rects(win.hwnd)
+        secret_rects = find_sensitive_rects(win.hwnd) if self.cfg.redact_sensitive_fields else []
         if secret_rects:
             draw = ImageDraw.Draw(img)
             for s_left, s_top, s_right, s_bottom in secret_rects:
